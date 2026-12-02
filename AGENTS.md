@@ -12,7 +12,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 Purpose: Cinema ticket reservation software ("Kino" variant of the PAS S01
 project). This file is the single source of truth for etap I, etap II and
-etap III requirements; the original assignment documents are not kept in the
+etap III and etap IV requirements; the original assignment documents are not kept in the
 repo.
 
 Etap II goal (CEO request): customers pay online by card via Stripe instead of
@@ -37,6 +37,19 @@ purchases and may pay part of the next ticket with points.
   5. Everything that worked in etap I and II MUST keep working. Checkout
      without points MUST behave exactly as in etap II.
 
+Etap IV goal (CEO request): a waiting list. Seats freed by unpaid holds are
+offered to waiting customers instead of staying empty.
+  1. On a sold-out event the customer joins the waiting list with an email and
+     sees their position in the queue.
+  2. When a seat frees up, the first person in the queue gets an email with a
+     payment link. The seat waits for them as long as a normal hold (15 min;
+     2 min outside production).
+  3. If they do not pay in time, or the email does not reach them, the seat
+     goes to the next person in the queue.
+  4. The customer may leave the list at any time.
+  5. Everything from etap I-III MUST keep working, including paying with
+     points for a seat from the waiting list.
+
 Pricing: one price per seat per event (no per-seat tiers). Kino variant: the
 price is for one seat at one screening, e.g. 3200 (32 zł).
 
@@ -51,8 +64,43 @@ GET  /api/events
   price: integer price per seat in grosze (3200 = 32 zł).
 
 GET  /api/events/:id
-  → { event, takenSeats: ["A2", "B1"] }
-  event.price as above.
+  → { event, takenSeats: ["A2", "B1"], soldOut: false }
+  event.price as above. soldOut is true when every seat is paid or has a
+  valid (unexpired) hold, i.e. when takenSeats covers the whole layout.
+
+GET  /api/events additionally lists the test event "waitlist-test" (exactly
+two seats, added by the seed) so the waiting list can be tried quickly.
+
+POST /api/events/:id/waitlist
+  body: { email, customerName }
+  → 201 { waitlistId, position }   position counts from 1.
+  Joining twice with the same email while that entry is still active
+  (waiting or offered) is idempotent: 200 with the existing entry.
+  Refusals: 400 VALIDATION_ERROR, 404 EVENT_NOT_FOUND,
+  409 EVENT_NOT_SOLD_OUT (the event still has free seats).
+
+GET  /api/waitlist/:id
+  → 200 { status, position, reservationId?, offerExpiresAt? }
+  status: "waiting" | "offered" | "done" | "missed" | "left"
+  position: 1-based place among the waiting entries of that event; null when
+  the entry is not waiting. reservationId and offerExpiresAt are present while
+  the entry is offered (and kept afterwards for done/missed).
+  404 WAITLIST_NOT_FOUND.
+
+DELETE /api/waitlist/:id
+  → 200 { status: "left" } for a waiting or offered entry (an offered seat is
+  released and passed on). Repeating it, or on a missed entry, is a no-op 200
+  with the current status. A done entry cannot leave: 409 WAITLIST_ALREADY_DONE.
+  404 WAITLIST_NOT_FOUND.
+
+POST /api/webhooks/resend
+  Receives Resend email events (email.bounced is acted on; other events are
+  acknowledged and ignored). The signature (svix-id, svix-timestamp,
+  svix-signature headers) MUST be verified against the raw body with
+  resend.webhooks.verify and RESEND_WEBHOOK_SECRET before any database write.
+  Invalid signature → 400 INVALID_SIGNATURE. Without RESEND_WEBHOOK_SECRET or
+  RESEND_API_KEY → 503 EMAIL_UNAVAILABLE. Event ids (svix-id) are stored in the
+  `resend_events` inbox; a duplicate delivery is a no-op 2xx.
 
 GET  /api/loyalty?email=…
   → 200 { email, points }
@@ -136,6 +184,9 @@ POST /api/reservations/:id/purchase
   transaction enqueues "restore-points" for its points and
   "expire-checkout-session" for the session; if that session is paid anyway,
   the webhook refunds it as a double charge.
+
+All new endpoints follow the same error convention and the same sliding-window
+IP rate limiting as the old ones.
 
 Repeated POST /api/reservations with the same Idempotency-Key and payload
 replays the original response (header Idempotency-Replayed: true); a different
@@ -595,6 +646,65 @@ Local loyalty testing:
     match a real reservation amount/metadata; test the points path with a real
     Checkout Session through `stripe listen`.
 
+# WAITLIST (etap IV)
+
+Entries live in `waitlist_entries`: id, eventId, email (normalized), customerName,
+seq (join order per event), status ("waiting" | "offered" | "done" | "missed" |
+"left"), reservationId, offerExpiresAt, createdAt, updatedAt. At most one active
+(waiting/offered) entry per event and email (partial unique index).
+
+Lifecycle:
+  waiting --a seat frees up, first in queue--> offered
+  offered --reservation paid--> done
+  offered --hold expires / email bounced / email refused for good--> missed
+  waiting|offered --customer leaves--> left
+  done, missed and left are terminal. A missed customer is not re-queued.
+
+Rules:
+  - A seat is offered in the SAME transaction that frees it (the hold expires,
+    an offered entry leaves or misses). The offer is an ordinary etap I
+    reservation (status held, amount = event.price, the entry's email and
+    name) with the normal hold TTL (15 min in production, 2 min otherwise);
+    WAITLIST_OFFER_TTL_SECONDS overrides it. offerExpiresAt = its expiresAt.
+    Checkout, points, Stripe and the webhook work exactly as for any
+    reservation.
+  - While an event has waiting entries, a freed seat is never left to the first
+    caller of POST /api/reservations: lazy expiry there promotes the queue
+    before the seat is checked, so the seat is offered to the queue first.
+  - Seats are promoted one waiting entry per free seat, oldest seq first. The
+    worker sweep (every 5 s) and lazy expiry on reads are the triggers; Vercel
+    Cron (once a day on the free plan) is NOT used, so promotion never depends
+    on a daily schedule.
+  - Paying the offered reservation (Stripe webhook or legacy purchase) marks the
+    entry "done" in the same transaction that issues the ticket code.
+  - Offer mail: background job "send-waitlist-offer" (outbox), job id
+    email:waitlist:${waitlistId}, input { waitlistId }, enqueued in the same
+    transaction that makes the offer. Sent through Resend with idempotencyKey
+    "waitlist-offer/${waitlistId}" and the tag waitlist_id=${waitlistId}. It
+    contains the event title, seat, the payment link
+    ${APP_URL}/waitlist/${waitlistId} (built from APP_URL and our own id only)
+    and the time until which the seat waits. Reservation fields are escaped in
+    the HTML.
+  - Mail that does not arrive passes the seat on: a permanent Resend refusal
+    (4xx other than 429/quota/concurrent idempotent request) and an
+    email.bounced webhook (matched by the waitlist_id tag) mark the entry
+    "missed", expire its reservation and promote the next entry in one
+    transaction. A job that exhausts its transient retries is dead-lettered;
+    the offer then simply lapses with the hold and the queue goes on.
+  - Resend webhook events are deduplicated by their svix-id in `resend_events`
+    (id, type, outcome, processedAt), pruned after 7 days.
+  - A Resend outage never blocks a card checkout or a ticket.
+
+Environment variables (server-only, documented in .env.example):
+  RESEND_WEBHOOK_SECRET=whsec_…   # signing secret of the Resend webhook
+  WAITLIST_OFFER_TTL_SECONDS=…    # optional; default = the normal hold TTL
+
+Resend webhook setup: add /api/webhooks/resend in the Resend dashboard (events
+email.bounced and, optionally, email.delivered) and store its signing secret in
+RESEND_WEBHOOK_SECRET. Locally forward it with a tunnel (e.g. the Resend CLI or
+ngrok). Test addresses: delivered+label@resend.dev is delivered, bounced@resend.dev
+bounces.
+
 # WEB INTERFACE
 
 /                          event list; show price per seat
@@ -628,6 +738,19 @@ Local loyalty testing:
 /reservations/:code        ticket page with the reservation code and the same
                            purchase summary; the server looks the code up and
                            renders it only for a paid reservation
+
+/events/:id (sold out)     when soldOut is true, the seat map is replaced by a
+                           "Powiadom mnie" form (name, email); after joining,
+                           the customer sees their queue position and a
+                           "Wypisz mnie" button. The waitlistId is kept in
+                           the browser so the page can show it again.
+/waitlist/:id              waiting list status page (also the link from the
+                           offer mail): shows the position while waiting,
+                           polls GET /api/waitlist/:id, a "Wypisz mnie"
+                           button, and - when offered - the countdown and the
+                           normal payment form for the offered reservation
+                           ("Użyj punktów", "Zapłać …", Stripe). done links to
+                           the ticket; missed/left show the final state.
 
 Ticket pages must render a code only after a paid status is confirmed.
 
@@ -671,6 +794,24 @@ The team lead owns the internal contract (points storage, operation ids,
 return URLs, payment persistence) and turns entries from the risk list into
 additional cards.
 
+# ETAP IV WORK CARDS
+
+Cards are independent; each starts against stubs.
+  A. Waiting list: "Powiadom mnie" on a sold-out event, queue position, "Wypisz
+     mnie". Backed by soldOut, POST /api/events/:id/waitlist, GET and DELETE
+     /api/waitlist/:id. Testable on waitlist-test after reserving both seats.
+  B. Seat for the first person: a freed seat becomes a normal reservation for
+     the first waiting entry (offered, reservationId, offerExpiresAt); when
+     unpaid, the next entry gets it. May take the queue from a stub of a few
+     emails.
+  C. Notification: the offer email through Resend and the Resend webhook
+     (email.bounced) that passes the seat on. May start with a stub offer sent
+     to delivered@resend.dev.
+Internal contract (team lead): B tells C through the outbox job
+"send-waitlist-offer" enqueued in the offer transaction; C tells B that mail
+failed by calling releaseWaitlistOffer (entry missed, reservation expired, next
+entry promoted) from the job handler (permanent refusal) and the webhook.
+
 ## Techstack
 
 runtime: bun
@@ -689,7 +830,9 @@ background jobs: `jobs` table in the app's SQLite database; the worker polls
 it every 5 s from src/instrumentation.ts inside the Next.js server process
 (not during `next build`), so no separate process or queue service is needed.
 Tasks: refund-payment, credit-points, restore-points, send-ticket-email,
-expire-checkout-session, credit-welcome-points.
+expire-checkout-session, credit-welcome-points, send-waitlist-offer.
+Vercel Cron is not used (the free plan runs at most once a day); the in-process
+worker does all periodic work.
 
 ## Code quaity
 
@@ -837,6 +980,12 @@ list.
 - Open redirect/phishing: redirect only to Stripe URLs returned by our own checkout endpoint; build return URLs server-side from APP_URL.
 - Dual write: a crash between our commit and an external call (or vice versa) leaves the two systems disagreeing. Use the outbox, idempotency keys, and the inbox as described under External systems.
 - Poison messages: a job or event that always fails must not be retried forever; cap attempts and move it to the dead letter queue for human review.
+
+- Resend (etap IV) delivers the waiting-list offer, and reports its fate through a signed webhook (email.bounced). Outages, a bounce for a non-existent recipient, forged or replayed webhooks and duplicate deliveries are expected: verify the svix signature on the raw body before any write, deduplicate by svix-id, and never let a mail problem block the queue - the seat is passed on instead.
+- Waiting-list privacy: the waitlist id is an unguessable UUID acting as a capability; emails are normalized, escaped in the mail HTML and never logged. The payment link is built from APP_URL and our own id only.
+- Waiting-list fairness/races: a freed seat is promoted in the same transaction that frees it, so a direct reservation cannot steal it; one active entry per event and email; at most one offered seat per entry; double-offer is prevented by conditional updates (status waiting -> offered).
+- Daily-only Vercel Cron: the free plan cannot run a frequent promotion job; the promotion is event-driven (lazy expiry) plus the worker sweep, never cron-only. Offers sent while the worker is not running only advance when something reads or reserves.
+- Offer email dead letter: if the offer email exhausts transient retries the offer lapses with its hold (2-15 min) and the next person gets the seat; the dead-letter row is the review record.
 
 # !! WARNING
 

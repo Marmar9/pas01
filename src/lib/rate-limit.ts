@@ -37,6 +37,14 @@ export const RATE_LIMITS = {
     limit: 20,
     algorithm: { type: "sliding-window", windowMs: WINDOW_MS },
   },
+  waitlistJoin: {
+    limit: 20,
+    algorithm: { type: "sliding-window", windowMs: WINDOW_MS },
+  },
+  waitlist: {
+    limit: 120,
+    algorithm: { type: "sliding-window", windowMs: WINDOW_MS },
+  },
   webhook: {
     // Stripe may burst finals events; keep this well above request traffic.
     limit: 600,

@@ -64,6 +64,13 @@
       "when": 1795526010407,
       "tag": "0008_loyalty_v2",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1796207707625,
+      "tag": "0009_waitlist",
+      "breakpoints": true
     }
   ]
 }

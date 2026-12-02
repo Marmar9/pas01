@@ -10,7 +10,7 @@ import {
   type StripeEventOutcome,
   stripeEvents,
 } from "@/db/schema";
-import { expireHold } from "./holds";
+import { expireHold, markWaitlistEntryDone } from "./holds";
 import {
   enqueueCreditPoints,
   pointsEarnedFor,
@@ -221,6 +221,8 @@ function issueCodeForPaidReservation(
         .get();
 
       if (updated?.code) {
+        markWaitlistEntryDone(tx, reservationId, now);
+
         return updated.code;
       }
 

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { EventPoster } from "@/components/event-poster";
 import { SeatMap } from "@/components/seat-map";
 import { StateCard } from "@/components/state-card";
+import { WaitlistJoin } from "@/components/waitlist-join";
 import { ApiError, type EventDto, getEvent } from "@/lib/client-api";
 import { formatEventTime, formatEventWeekday, formatPrice } from "@/lib/format";
 import { countFreeSeats } from "@/lib/seats";
@@ -13,7 +14,12 @@ type DetailState =
   | { status: "loading" }
   | { status: "not-found" }
   | { status: "error"; message: string }
-  | { status: "ready"; event: EventDto; takenSeats: string[] };
+  | {
+      status: "ready";
+      event: EventDto;
+      takenSeats: string[];
+      soldOut: boolean;
+    };
 
 const SEAT_REFRESH_INTERVAL_MS = 15_000;
 
@@ -31,6 +37,7 @@ export function EventDetail({ eventId }: { eventId: string }) {
         status: "ready",
         event: result.event,
         takenSeats: result.takenSeats,
+        soldOut: result.soldOut,
       });
     } catch (error) {
       if (error instanceof ApiError && error.code === "EVENT_NOT_FOUND") {
@@ -61,6 +68,7 @@ export function EventDetail({ eventId }: { eventId: string }) {
               status: "ready",
               event: result.event,
               takenSeats: result.takenSeats,
+              soldOut: result.soldOut,
             }
           : current,
       );
@@ -216,87 +224,91 @@ export function EventDetail({ eventId }: { eventId: string }) {
             </div>
           </div>
 
-          <div className="surface-card p-5 sm:p-8">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-xl font-black text-white sm:text-2xl">
-                  Wybierz miejsce
-                </h2>
-                <p className="mt-1 text-sm text-zinc-400">
-                  Kliknij wolny fotel. Zajęte miejsca są nieaktywne. Plan
-                  odświeża się automatycznie.
-                </p>
-              </div>
-              <span className="rounded-full bg-emerald-400/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-400/20">
-                {countFreeSeats(
-                  state.event.rows,
-                  state.event.seatsPerRow,
-                  state.takenSeats,
-                )}{" "}
-                wolnych
-              </span>
-            </div>
-
-            {seatNotice ? (
-              <output className="mt-6 block rounded-xl border border-secondary/30 bg-secondary/10 px-4 py-3 text-sm text-white">
-                {seatNotice}
-              </output>
-            ) : null}
-
-            <div className="mt-8">
-              <SeatMap
-                rows={state.event.rows}
-                seatsPerRow={state.event.seatsPerRow}
-                takenSeats={state.takenSeats}
-                selected={selected}
-                onSelect={(seat) => {
-                  setSeatNotice(null);
-                  setSelected(seat);
-                }}
-              />
-            </div>
-
-            <div className="sticky bottom-4 mt-8 rounded-2xl border border-white/10 bg-ink-soft/95 p-4 backdrop-blur">
-              <div className="flex flex-wrap items-center justify-between gap-4">
+          {state.soldOut ? (
+            <WaitlistJoin eventId={state.event.id} />
+          ) : (
+            <div className="surface-card p-5 sm:p-8">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-zinc-500">
-                    Twoje miejsce
-                  </p>
-                  <p className="mt-1 text-lg font-bold text-white">
-                    {selected ? `Miejsce ${selected}` : "Nie wybrano miejsca"}
+                  <h2 className="text-xl font-black text-white sm:text-2xl">
+                    Wybierz miejsce
+                  </h2>
+                  <p className="mt-1 text-sm text-zinc-400">
+                    Kliknij wolny fotel. Zajęte miejsca są nieaktywne. Plan
+                    odświeża się automatycznie.
                   </p>
                 </div>
+                <span className="rounded-full bg-emerald-400/10 px-3 py-1.5 text-xs font-semibold text-emerald-300 ring-1 ring-emerald-400/20">
+                  {countFreeSeats(
+                    state.event.rows,
+                    state.event.seatsPerRow,
+                    state.takenSeats,
+                  )}{" "}
+                  wolnych
+                </span>
+              </div>
 
-                {selected ? (
-                  <Link
-                    href={`/reserve?eventId=${encodeURIComponent(state.event.id)}&seatId=${encodeURIComponent(selected)}`}
-                    className="inline-flex items-center gap-2 rounded-2xl px-6 py-3 text-sm font-bold text-white transition-transform hover:-translate-y-0.5 focus-ring brand-gradient"
-                  >
-                    Dalej
-                    <svg
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2.4"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                      className="size-4"
+              {seatNotice ? (
+                <output className="mt-6 block rounded-xl border border-secondary/30 bg-secondary/10 px-4 py-3 text-sm text-white">
+                  {seatNotice}
+                </output>
+              ) : null}
+
+              <div className="mt-8">
+                <SeatMap
+                  rows={state.event.rows}
+                  seatsPerRow={state.event.seatsPerRow}
+                  takenSeats={state.takenSeats}
+                  selected={selected}
+                  onSelect={(seat) => {
+                    setSeatNotice(null);
+                    setSelected(seat);
+                  }}
+                />
+              </div>
+
+              <div className="sticky bottom-4 mt-8 rounded-2xl border border-white/10 bg-ink-soft/95 p-4 backdrop-blur">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.2em] text-zinc-500">
+                      Twoje miejsce
+                    </p>
+                    <p className="mt-1 text-lg font-bold text-white">
+                      {selected ? `Miejsce ${selected}` : "Nie wybrano miejsca"}
+                    </p>
+                  </div>
+
+                  {selected ? (
+                    <Link
+                      href={`/reserve?eventId=${encodeURIComponent(state.event.id)}&seatId=${encodeURIComponent(selected)}`}
+                      className="inline-flex items-center gap-2 rounded-2xl px-6 py-3 text-sm font-bold text-white transition-transform hover:-translate-y-0.5 focus-ring brand-gradient"
                     >
-                      <path d="M5 12h14M13 6l6 6-6 6" />
-                    </svg>
-                  </Link>
-                ) : (
-                  <span
-                    aria-disabled="true"
-                    className="inline-flex cursor-not-allowed items-center gap-2 rounded-2xl bg-white/5 px-6 py-3 text-sm font-bold text-zinc-500"
-                  >
-                    Dalej
-                  </span>
-                )}
+                      Dalej
+                      <svg
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.4"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                        className="size-4"
+                      >
+                        <path d="M5 12h14M13 6l6 6-6 6" />
+                      </svg>
+                    </Link>
+                  ) : (
+                    <span
+                      aria-disabled="true"
+                      className="inline-flex cursor-not-allowed items-center gap-2 rounded-2xl bg-white/5 px-6 py-3 text-sm font-bold text-zinc-500"
+                    >
+                      Dalej
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
-          </div>
+          )}
         </div>
       ) : null}
     </div>

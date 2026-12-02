@@ -39,6 +39,15 @@ export const reservationInputSchema = z.object({
   email: emailSchema,
 });
 
+export const waitlistInputSchema = z.object({
+  email: emailSchema,
+  customerName: z
+    .string()
+    .trim()
+    .min(1, "Name is required.")
+    .max(100, "Name is too long."),
+});
+
 export const idempotencyKeySchema = z
   .string()
   .trim()

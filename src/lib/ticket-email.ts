@@ -14,6 +14,7 @@ export type TicketEmailMessage = {
   html: string;
   text: string;
   idempotencyKey: string;
+  tags?: Array<{ name: string; value: string }>;
 };
 
 export type EmailGateway = {
@@ -56,7 +57,7 @@ export function enqueueTicketEmail(
   );
 }
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
@@ -133,6 +134,7 @@ export function createResendGateway(
           subject: message.subject,
           html: message.html,
           text: message.text,
+          tags: message.tags,
         },
         { idempotencyKey: message.idempotencyKey },
       );

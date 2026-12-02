@@ -35,6 +35,17 @@ const seedEvents = [
     seatsPerRow: 10,
     price: 3200,
   },
+  {
+    id: "waitlist-test",
+    title: "Waiting List Test Screening",
+    description:
+      "A two-seat screening for trying the waiting list: reserve both seats to sell it out.",
+    venue: "Hall 4",
+    startsAt: new Date("2027-01-15T19:00:00+01:00"),
+    rows: 1,
+    seatsPerRow: 2,
+    price: 3200,
+  },
 ];
 
 const db = createDb();

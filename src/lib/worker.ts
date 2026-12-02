@@ -11,6 +11,7 @@ import { createRefundHandler } from "./refunds";
 import { getStripeCheckoutGateway, getStripeRefundGateway } from "./stripe";
 import { createTicketEmailHandler, getResendGateway } from "./ticket-email";
 import { getVoucherifyGateway } from "./voucherify";
+import { createWaitlistOfferEmailHandler } from "./waitlist-email";
 
 const POLL_INTERVAL_MS = 5_000;
 
@@ -30,6 +31,10 @@ function jobHandlers(): JobHandlers {
     "send-ticket-email": createTicketEmailHandler(getDb(), getResendGateway),
     "expire-checkout-session": createExpireSessionHandler(
       getStripeCheckoutGateway,
+    ),
+    "send-waitlist-offer": createWaitlistOfferEmailHandler(
+      getDb(),
+      getResendGateway,
     ),
   };
 }

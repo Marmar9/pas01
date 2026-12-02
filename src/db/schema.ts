@@ -234,6 +234,7 @@ export const JOB_TASKS = [
   "send-ticket-email",
   "expire-checkout-session",
   "credit-welcome-points",
+  "send-waitlist-offer",
 ] as const;
 export type JobTask = (typeof JOB_TASKS)[number];
 
@@ -267,7 +268,74 @@ export const jobs = sqliteTable(
   ],
 );
 
+export const WAITLIST_STATUSES = [
+  "waiting",
+  "offered",
+  "done",
+  "missed",
+  "left",
+] as const;
+export type WaitlistStatus = (typeof WAITLIST_STATUSES)[number];
+
+// Waiting list of a sold-out event. An offered entry owns an ordinary
+// reservation (reservationId) that is held for the offer window.
+export const waitlistEntries = sqliteTable(
+  "waitlist_entries",
+  {
+    id: text("id").primaryKey(),
+    eventId: text("event_id")
+      .notNull()
+      .references(() => events.id, { onDelete: "cascade" }),
+    email: text("email").notNull(),
+    customerName: text("customer_name").notNull(),
+    // Join order within the event; the queue position is derived from it.
+    seq: integer("seq").notNull(),
+    status: text("status").$type<WaitlistStatus>().notNull().default("waiting"),
+    reservationId: text("reservation_id").references(() => reservations.id, {
+      onDelete: "set null",
+    }),
+    offerExpiresAt: integer("offer_expires_at", { mode: "timestamp_ms" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch() * 1000)`),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch() * 1000)`),
+  },
+  (table) => [
+    uniqueIndex("waitlist_entries_event_seq_unique").on(
+      table.eventId,
+      table.seq,
+    ),
+    // One active entry per customer and event; joining twice is idempotent.
+    uniqueIndex("waitlist_entries_active_email_unique")
+      .on(table.eventId, table.email)
+      .where(sql`${table.status} in ('waiting', 'offered')`),
+    index("waitlist_entries_queue_idx").on(
+      table.eventId,
+      table.status,
+      table.seq,
+    ),
+    index("waitlist_entries_reservation_id_idx").on(table.reservationId),
+    check(
+      "waitlist_entries_status_check",
+      sql`${table.status} in ('waiting', 'offered', 'done', 'missed', 'left')`,
+    ),
+  ],
+);
+
+// Inbox of handled Resend webhook events (svix-id), pruned after 7 days.
+export const resendEvents = sqliteTable("resend_events", {
+  id: text("id").primaryKey(),
+  type: text("type").notNull(),
+  outcome: text("outcome").notNull().default("processed"),
+  processedAt: integer("processed_at", { mode: "timestamp_ms" })
+    .notNull()
+    .default(sql`(unixepoch() * 1000)`),
+});
+
 export type EventRow = typeof events.$inferSelect;
+export type WaitlistEntryRow = typeof waitlistEntries.$inferSelect;
 export type ReservationRow = typeof reservations.$inferSelect;
 export type IdempotencyKeyRow = typeof idempotencyKeys.$inferSelect;
 export type PaymentRow = typeof payments.$inferSelect;
