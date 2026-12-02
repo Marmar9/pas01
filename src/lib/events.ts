@@ -16,6 +16,7 @@ export type EventDto = {
 export type EventWithTakenSeats = {
   event: EventDto;
   takenSeats: string[];
+  soldOut: boolean;
 };
 
 export function toEventDto(event: EventRow): EventDto {
@@ -66,6 +67,12 @@ export function listTakenSeats(db: Db, eventId: string): string[] {
     );
 }
 
+export function isSoldOut(event: EventRow, takenSeats: string[]): boolean {
+  const total = event.rows * event.seatsPerRow;
+
+  return total > 0 && takenSeats.length >= total;
+}
+
 export function getEventWithTakenSeats(
   db: Db,
   eventId: string,
@@ -76,8 +83,11 @@ export function getEventWithTakenSeats(
     return null;
   }
 
+  const takenSeats = listTakenSeats(db, eventId);
+
   return {
     event: toEventDto(event),
-    takenSeats: listTakenSeats(db, eventId),
+    takenSeats,
+    soldOut: isSoldOut(event, takenSeats),
   };
 }

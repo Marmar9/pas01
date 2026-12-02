@@ -11,6 +11,9 @@ export type ApiErrorCode =
   | "POINTS_LIMIT_EXCEEDED"
   | "INSUFFICIENT_POINTS"
   | "CHECKOUT_IN_PROGRESS"
+  | "EVENT_NOT_SOLD_OUT"
+  | "WAITLIST_NOT_FOUND"
+  | "WAITLIST_ALREADY_DONE"
   | "INVALID_SIGNATURE"
   | "RATE_LIMITED"
   | "INTERNAL_ERROR"
@@ -31,6 +34,21 @@ export type EventDto = {
 export type EventWithTakenSeats = {
   event: EventDto;
   takenSeats: string[];
+  soldOut: boolean;
+};
+
+export type WaitlistStatus = "waiting" | "offered" | "done" | "missed" | "left";
+
+export type WaitlistJoinResult = {
+  waitlistId: string;
+  position: number;
+};
+
+export type WaitlistState = {
+  status: WaitlistStatus;
+  position: number | null;
+  reservationId?: string;
+  offerExpiresAt?: string;
 };
 
 export type ReservationInput = {
@@ -133,6 +151,9 @@ function toErrorCode(value: unknown): ApiErrorCode {
     "POINTS_LIMIT_EXCEEDED",
     "INSUFFICIENT_POINTS",
     "CHECKOUT_IN_PROGRESS",
+    "EVENT_NOT_SOLD_OUT",
+    "WAITLIST_NOT_FOUND",
+    "WAITLIST_ALREADY_DONE",
     "INVALID_SIGNATURE",
     "RATE_LIMITED",
     "INTERNAL_ERROR",
@@ -284,6 +305,7 @@ export async function getEvent(eventId: string): Promise<EventWithTakenSeats> {
     takenSeats: payload.takenSeats.filter(
       (seat): seat is string => typeof seat === "string",
     ),
+    soldOut: (payload as { soldOut?: unknown }).soldOut === true,
   };
 }
 
@@ -412,6 +434,87 @@ export async function startCheckout(
   }
 
   return { url: payload.url };
+}
+
+export async function joinWaitlist(
+  eventId: string,
+  input: { email: string; customerName: string },
+): Promise<WaitlistJoinResult> {
+  const payload = await requestJson<{
+    waitlistId?: unknown;
+    position?: unknown;
+  }>(`/api/events/${encodeURIComponent(eventId)}/waitlist`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+
+  if (
+    !isRecord(payload) ||
+    typeof payload.waitlistId !== "string" ||
+    typeof payload.position !== "number"
+  ) {
+    throw new ApiError(
+      200,
+      "INVALID_RESPONSE",
+      "Serwer nie zwrócił miejsca w kolejce.",
+    );
+  }
+
+  return { waitlistId: payload.waitlistId, position: payload.position };
+}
+
+const WAITLIST_STATUSES: readonly string[] = [
+  "waiting",
+  "offered",
+  "done",
+  "missed",
+  "left",
+];
+
+function toWaitlistState(payload: unknown): WaitlistState {
+  if (
+    !isRecord(payload) ||
+    typeof payload.status !== "string" ||
+    !WAITLIST_STATUSES.includes(payload.status) ||
+    (payload.position !== null && typeof payload.position !== "number")
+  ) {
+    throw new ApiError(
+      200,
+      "INVALID_RESPONSE",
+      "Serwer nie zwrócił stanu listy oczekujących.",
+    );
+  }
+
+  return {
+    status: payload.status as WaitlistStatus,
+    position: payload.position as number | null,
+    ...(typeof payload.reservationId === "string"
+      ? { reservationId: payload.reservationId }
+      : {}),
+    ...(typeof payload.offerExpiresAt === "string"
+      ? { offerExpiresAt: payload.offerExpiresAt }
+      : {}),
+  };
+}
+
+export async function getWaitlist(waitlistId: string): Promise<WaitlistState> {
+  return toWaitlistState(
+    await requestJson<unknown>(
+      `/api/waitlist/${encodeURIComponent(waitlistId)}`,
+    ),
+  );
+}
+
+export async function leaveWaitlist(
+  waitlistId: string,
+): Promise<WaitlistStatus> {
+  const payload = await requestJson<{ status?: unknown }>(
+    `/api/waitlist/${encodeURIComponent(waitlistId)}`,
+    { method: "DELETE" },
+  );
+
+  return toWaitlistState({ ...payload, position: null }).status;
 }
 
 export async function purchaseReservation(

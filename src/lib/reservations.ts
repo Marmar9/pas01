@@ -13,7 +13,12 @@ import {
   enqueueExpireSession,
   expireSessionNow,
 } from "./checkout-compensation";
-import { expireHold, reconcileOrphanSpends } from "./holds";
+import { getReservationHoldTtlMs } from "./hold-ttl";
+import {
+  expireHold,
+  markWaitlistEntryDone,
+  reconcileOrphanSpends,
+} from "./holds";
 import {
   APPROVAL_POLL_DELAYS_MS,
   applyLoyaltyOperation,
@@ -103,16 +108,7 @@ type CheckoutPreparation =
   | { ok: true; context: CheckoutContext; existingUrl: string | null }
   | Exclude<StartCheckoutResult, { ok: true }>;
 
-const PRODUCTION_HOLD_TTL_MS = 15 * 60 * 1000;
-const DEVELOPMENT_HOLD_TTL_MS = 2 * 60 * 1000;
-
-export function getReservationHoldTtlMs(
-  environment: string | undefined = process.env.NODE_ENV,
-): number {
-  return environment === "production"
-    ? PRODUCTION_HOLD_TTL_MS
-    : DEVELOPMENT_HOLD_TTL_MS;
-}
+export { getReservationHoldTtlMs };
 
 // Convenience value for callers that need the TTL at import time (tests, UI
 // copy). Request handling reads the environment again inside the transaction.
@@ -946,6 +942,8 @@ export function purchaseReservation(
             if (!updated.code) {
               throw new Error("Purchased reservation is missing its code.");
             }
+
+            markWaitlistEntryDone(tx, reservationId, now);
 
             return { ok: true, code: updated.code };
           }
