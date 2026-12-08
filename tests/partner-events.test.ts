@@ -300,19 +300,46 @@ describe("partner rate limit", () => {
     });
   });
 
-  test("keys separate tokens and fall back to the client ip", () => {
-    const first = new Request("http://localhost/api/partner/v1/events", {
-      headers: { authorization: "Bearer key-a", "x-forwarded-for": "1.2.3.4" },
-    });
-    const second = new Request("http://localhost/api/partner/v1/events", {
-      headers: { authorization: "Bearer key-b", "x-forwarded-for": "1.2.3.4" },
-    });
-    const anonymous = new Request("http://localhost/api/partner/v1/events", {
-      headers: { "x-forwarded-for": "1.2.3.4" },
-    });
+  test("keys separate partners and put unknown tokens on the client ip", () => {
+    const previous = process.env.PARTNER_API_KEYS;
+    process.env.PARTNER_API_KEYS = "partner-a:key-a,partner-b:key-b";
 
-    expect(partnerRateKey(first)).not.toBe(partnerRateKey(second));
-    expect(partnerRateKey(anonymous)).toBeTruthy();
-    expect(partnerRateKey(anonymous)).not.toBe(partnerRateKey(first));
+    try {
+      const first = new Request("http://localhost/api/partner/v1/events", {
+        headers: {
+          authorization: "Bearer key-a",
+          "x-forwarded-for": "1.2.3.4",
+        },
+      });
+      const second = new Request("http://localhost/api/partner/v1/events", {
+        headers: {
+          authorization: "Bearer key-b",
+          "x-forwarded-for": "1.2.3.4",
+        },
+      });
+      const anonymous = new Request("http://localhost/api/partner/v1/events", {
+        headers: { "x-forwarded-for": "1.2.3.4" },
+      });
+      const guess = new Request("http://localhost/api/partner/v1/events", {
+        headers: {
+          authorization: "Bearer wrong-key",
+          "x-forwarded-for": "1.2.3.4",
+        },
+      });
+      const otherIp = new Request("http://localhost/api/partner/v1/events", {
+        headers: {
+          authorization: "Bearer wrong-key",
+          "x-forwarded-for": "5.6.7.8",
+        },
+      });
+
+      expect(partnerRateKey(first)).not.toBe(partnerRateKey(second));
+      expect(partnerRateKey(first)).not.toBe(partnerRateKey(anonymous));
+      // Rotating unknown tokens must not create fresh buckets.
+      expect(partnerRateKey(guess)).toBe(partnerRateKey(anonymous));
+      expect(partnerRateKey(otherIp)).not.toBe(partnerRateKey(guess));
+    } finally {
+      process.env.PARTNER_API_KEYS = previous;
+    }
   });
 });
