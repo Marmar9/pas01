@@ -1,6 +1,7 @@
 import { getDb } from "@/db/client";
 import { partnerErrorResponse } from "@/lib/partner";
 import {
+  MAX_PARTNER_WEBHOOKS,
   partnerRoute,
   registerPartnerWebhook,
   validatePartnerWebhookUrl,
@@ -50,6 +51,14 @@ async function handler(
 
   try {
     const registered = registerPartnerWebhook(getDb(), partner.id, url);
+
+    if (!registered) {
+      return partnerErrorResponse(
+        400,
+        "VALIDATION_ERROR",
+        `A partner may have at most ${MAX_PARTNER_WEBHOOKS} active webhook endpoints.`,
+      );
+    }
 
     return Response.json(registered, { status: 201 });
   } catch (error) {

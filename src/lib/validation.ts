@@ -56,7 +56,12 @@ export const idempotencyKeySchema = z
   .regex(
     /^[\x21-\x7E]+$/,
     "Idempotency key must contain printable ASCII characters only.",
-  );
+  )
+  // Partner keys are namespaced with this prefix internally; reserving it
+  // stops a public caller from colliding with a partner's key.
+  .refine((value) => !value.startsWith("partner:"), {
+    message: 'Idempotency keys beginning with "partner:" are reserved.',
+  });
 
 export type ReservationInput = z.infer<typeof reservationInputSchema>;
 

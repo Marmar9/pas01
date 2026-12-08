@@ -88,14 +88,17 @@ export function findPartnerByToken(
   }
 
   const tokenDigest = sha256(token);
+  let found: Partner | null = null;
 
+  // Do not return on the first match: the position of the key in the list
+  // should not be observable through timing.
   for (const entry of partnerKeys(raw)) {
     if (timingSafeEqual(tokenDigest, sha256(entry.key))) {
-      return entry.partner;
+      found = entry.partner;
     }
   }
 
-  return null;
+  return found;
 }
 
 export function bearerToken(request: Request): string | null {

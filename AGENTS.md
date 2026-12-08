@@ -133,6 +133,9 @@ POST /api/reservations
   → 201 { reservationId, amount, expiresAt }
   amount: event.price copied when the hold is created; it never changes
   afterwards, even if the event price is edited.
+  Idempotency keys beginning with "partner:" are reserved for partner keys
+  (the partner API namespaces its keys with that prefix) and are refused with
+  400 VALIDATION_ERROR.
 
 GET  /api/reservations/:id
   → 200 { status, amount, expiresAt, code?, pointsUsed, pointsEarned? }
@@ -778,9 +781,11 @@ POST /api/partner/v1/webhooks
   → 201 { webhookId, secret }
   Registers a public http(s) endpoint for the partner. url must be absolute,
   have no credentials, be at most 2048 characters and not point at localhost,
-  a private/link-local/single-label host or any IPv6 literal (DNS rebinding
-  after registration is a documented residual risk). secret is shown once and
-  is the HMAC key for deliveries. 400 VALIDATION_ERROR for a refused URL.
+  a private/link-local/single-label host (with or without a trailing dot) or
+  any IPv6 literal (DNS rebinding after registration is a documented residual
+  risk). A partner may have at most 10 active endpoints; further registration
+  is 400 VALIDATION_ERROR. secret is shown once and is the HMAC key for
+  deliveries. 400 VALIDATION_ERROR for a refused URL.
 
 DELETE /api/partner/v1/webhooks/:id
   → 200 { status: "disabled" }
@@ -794,17 +799,19 @@ Partner events (outbox):
     worker sweep or hold expiry).
   payload: { id, type, createdAt, data: { reservationId, eventId, seatId,
   status, amount, expiresAt, code? } }.
-  - The event row is written to partner_events and one "partner-webhook" job
-    per active endpoint in the SAME transaction as the paid/expired
-    transition. Job id: partner-webhook:<eventId>:<webhookId>.
+  - The event row is written to partner_events (when the partner has at least
+    one active endpoint) and one "partner-webhook" job per active endpoint in
+    the SAME transaction as the paid/expired transition. Job id:
+    partner-webhook:<eventId>:<webhookId>.
   - Delivery: POST url with content-type application/json, user-agent
     technikino-partner-webhooks/1.0, X-Timestamp (unix seconds) and
     X-Signature = hex(HMAC-SHA256(secret, "<X-Timestamp>.<rawBody>")).
     Receivers must compare in constant time and deduplicate by event id.
   - 2xx acks; 408/425/429/5xx/network/timeout retry with the normal backoff;
-    any other 4xx is a permanent refusal and dead-letters at once. A disabled
-    endpoint is acked without a request. Delivery never blocks the paid
-    transition.
+    any other 4xx, and any 3xx redirect (never followed, to keep an accepted
+    endpoint from redirecting the worker into the internal network), is a
+    permanent refusal and dead-letters at once. A disabled endpoint is acked
+    without a request. Delivery never blocks the paid transition.
 
 MCP:
   /api/mcp is a Streamable HTTP MCP endpoint (mcp-handler v2, stateless)
@@ -1138,7 +1145,7 @@ list.
 
 - Partner API keys (etap V): PARTNER_API_KEYS is server-only. Never log, echo or return a key after it was issued, never put it in a client bundle, and rotate it by editing the environment. A missing key is 401, not 500.
 - Partner isolation: every reservation read/confirm is scoped by partnerId; another partner's id answers 404, never data. The MCP partner identity comes only from the verified token (authInfo.extra.partnerId), never from tool arguments.
-- Partner webhook SSRF: registration rejects localhost, private/link-local/single-label hosts, credentials in the URL and all IPv6 literals. DNS rebinding after registration is a residual risk; delivery runs with a 10 s timeout and follows the endpoint only after it was accepted. A partner endpoint must never be able to read our internal network.
+- Partner webhook SSRF: registration rejects localhost, private/link-local/single-label hosts (including trailing-dot forms), credentials in the URL and all IPv6 literals. Delivery runs with a 10 s timeout and `redirect: "manual"`: a 3xx is never followed, so an accepted endpoint cannot redirect the worker into the internal network. DNS rebinding after registration is a residual risk.
 - Partner webhook forgery/replay: deliveries carry X-Timestamp and X-Signature (HMAC-SHA256 of "<X-Timestamp>.<rawBody>"); the partner verifies it. Delivery is at-least-once, so receivers deduplicate by event id; the stored payload makes every retry send the same body.
 - Partner event loss/duplication: partner_events and the partner-webhook job are written in the same transaction as the paid/expired transition (outbox), so a crash cannot lose the event and a retry cannot issue a second ticket. Transient delivery errors retry with backoff; permanent 4xx dead-letter for human review and never block payments.
 - Partner key rate-limit exhaustion: all partner REST routes and MCP share one 60/min bucket per key; a noisy key cannot exhaust another key's bucket. Requests without a key are limited by client IP.
