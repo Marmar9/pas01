@@ -167,6 +167,9 @@ export function createPartnerWebhookHandler(
           "x-signature": signature,
         },
         body,
+        // A redirect could point at an internal address and bypass the
+        // registration-time URL checks; treat any 3xx as a refusal.
+        redirect: "manual",
         signal: AbortSignal.timeout(PARTNER_WEBHOOK_TIMEOUT_MS),
       });
     } catch (error) {
@@ -177,18 +180,29 @@ export function createPartnerWebhookHandler(
       );
     }
 
+    const status = response.status;
+
+    // Release the socket: the body is never needed.
+    await response.body?.cancel();
+
     if (response.ok) {
       return;
     }
 
-    if (isTransientStatus(response.status)) {
+    if (status >= 300 && status < 400) {
+      throw new PermanentJobError(
+        `Partner webhook ${webhookId} answered with a redirect (${status}); refusing to follow it.`,
+      );
+    }
+
+    if (isTransientStatus(status)) {
       throw new Error(
-        `Partner webhook ${webhookId} answered ${response.status}; retrying.`,
+        `Partner webhook ${webhookId} answered ${status}; retrying.`,
       );
     }
 
     throw new PermanentJobError(
-      `Partner webhook ${webhookId} refused the event with ${response.status}.`,
+      `Partner webhook ${webhookId} refused the event with ${status}.`,
     );
   };
 }

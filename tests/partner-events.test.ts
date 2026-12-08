@@ -260,6 +260,37 @@ describe("partner webhook delivery", () => {
     ).rejects.toBeInstanceOf(PermanentJobError);
   });
 
+  test("refuses to follow a redirect to another host", async () => {
+    const db = setup();
+    const eventId = enqueuePartnerEvent(
+      db,
+      {
+        id: "reservation-1",
+        partnerId: "partner-a",
+        eventId: duneEvent.id,
+        seatId: "A2",
+        amount: 3200,
+        expiresAt: new Date(),
+        code: "ABC12345",
+      },
+      "ticket.purchased",
+    );
+    let redirect: RequestRedirect | undefined;
+    const handler = createPartnerWebhookHandler(db, (async (_url, init) => {
+      redirect = init?.redirect;
+
+      return new Response(null, {
+        status: 307,
+        headers: { location: "http://127.0.0.1:8080/internal" },
+      });
+    }) as typeof fetch);
+
+    await expect(
+      handler(webhookJob(eventId as string, "wh-1")),
+    ).rejects.toBeInstanceOf(PermanentJobError);
+    expect(redirect).toBe("manual");
+  });
+
   test("acks without a request when the endpoint was disabled", async () => {
     const db = setup();
     const eventId = enqueuePartnerEvent(

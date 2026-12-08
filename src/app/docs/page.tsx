@@ -337,7 +337,9 @@ const valid =
               <p>
                 Odpowiedz 2xx, aby potwierdzić odbiór. Błędy 5xx, 408, 425 i 429
                 są ponawiane z backoffem; trwałe 4xx trafiają do kolejki
-                dead-letter i nie są ponawiane.
+                dead-letter i nie są ponawiane. Przekierowania 3xx nie są
+                śledzone (dead-letter), a partner może mieć maksymalnie 10
+                aktywnych endpointów.
               </p>
             </Section>
 

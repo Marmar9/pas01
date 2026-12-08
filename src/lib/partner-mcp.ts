@@ -11,7 +11,7 @@ import {
   startCheckout,
 } from "./reservations";
 import { type CheckoutGateway, getStripeCheckoutGateway } from "./stripe";
-import type { ReservationInput } from "./validation";
+import { emailSchema, type ReservationInput } from "./validation";
 
 export type PartnerSeatMap = {
   event: EventDto;
@@ -172,7 +172,7 @@ const reserveSeatInput = z.object({
   eventId: z.string().trim().min(1).max(64),
   seatId: z.string().trim().min(1).max(3),
   customerName: z.string().trim().min(1).max(100),
-  email: z.string().trim().min(3).max(254),
+  email: emailSchema,
   idempotencyKey: z.string().trim().min(8).max(128).optional(),
 });
 

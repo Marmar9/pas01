@@ -15,6 +15,7 @@ import {
 import {
   createPartnerReservation,
   disablePartnerWebhook,
+  MAX_PARTNER_WEBHOOKS,
   partnerRoute,
   registerPartnerWebhook,
   validatePartnerWebhookUrl,
@@ -24,6 +25,7 @@ import {
   getReservationState,
   purchaseReservation,
 } from "@/lib/reservations";
+import { idempotencyKeySchema } from "@/lib/validation";
 import { createTestDb, duneEvent, seedTestEvents } from "./helpers";
 
 const KEYS = "partner-a:key-aaa,partner-b:key-bbb";
@@ -127,6 +129,10 @@ describe("partner webhook URL validation", () => {
       "http://169.254.169.254/latest/meta-data",
       "http://[::1]/hook",
       "http://intranet/hook",
+      "http://intranet./hook",
+      "http://localhost./hook",
+      "http://foo.localhost./hook",
+      "http://app.local./hook",
     ]) {
       expect(validatePartnerWebhookUrl(url)).toBeNull();
     }
@@ -169,6 +175,33 @@ describe("partner webhook registration", () => {
     });
   });
 
+  test("caps the number of active endpoints per partner", () => {
+    const db = partnerSetup();
+
+    // partnerSetup already registered one endpoint for partner-a.
+    for (let index = 0; index < MAX_PARTNER_WEBHOOKS - 1; index += 1) {
+      expect(
+        registerPartnerWebhook(
+          db,
+          "partner-a",
+          `https://webhook.site/endpoint-${index}`,
+        ),
+      ).not.toBeNull();
+    }
+
+    expect(
+      registerPartnerWebhook(
+        db,
+        "partner-a",
+        "https://webhook.site/one-too-many",
+      ),
+    ).toBeNull();
+    // Another partner still has its own allowance.
+    expect(
+      registerPartnerWebhook(db, "partner-b", "https://webhook.site/b-1"),
+    ).not.toBeNull();
+  });
+
   test("disables only an endpoint owned by the partner", () => {
     const db = partnerSetup();
     const registered = registerPartnerWebhook(
@@ -195,6 +228,13 @@ describe("partner webhook registration", () => {
 });
 
 describe("partner reservation idempotency", () => {
+  test("keeps the partner prefix out of the public key space", () => {
+    expect(
+      idempotencyKeySchema.safeParse("partner:partner-a:abc").success,
+    ).toBe(false);
+    expect(idempotencyKeySchema.safeParse("order-12345").success).toBe(true);
+  });
+
   test("namespaces the client key per partner", () => {
     const db = partnerSetup();
     const input = {

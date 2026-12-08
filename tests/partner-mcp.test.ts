@@ -345,6 +345,29 @@ describe("partner MCP handler", () => {
 
       expect(payload.events).toHaveLength(1);
       expect(payload.events[0].id).toBe(duneEvent.id);
+
+      // The MCP tool reuses the public email validation.
+      const invalid = await handler(
+        mcpRequest(
+          {
+            id: 4,
+            method: "tools/call",
+            params: {
+              name: "reserve_seat",
+              arguments: {
+                eventId: duneEvent.id,
+                seatId: "D2",
+                customerName: "Ada Lovelace",
+                email: "abc",
+              },
+            },
+          },
+          "key-mcp",
+        ),
+      );
+
+      expect(await invalid.text()).toContain("email");
+      expect(db.select().from(reservations).all()).toHaveLength(0);
     } finally {
       process.env.PARTNER_API_KEYS = previous;
     }

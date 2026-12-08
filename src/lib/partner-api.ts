@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, count, eq } from "drizzle-orm";
 import type { Db } from "@/db/client";
 import { partnerWebhooks } from "@/db/schema";
 import {
@@ -73,11 +73,30 @@ export type RegisteredPartnerWebhook = {
   secret: string;
 };
 
+// Each endpoint fans out one delivery job per event inside the payment
+// transaction, so keep the fan-out bounded.
+export const MAX_PARTNER_WEBHOOKS = 10;
+
 export function registerPartnerWebhook(
   db: Db,
   partnerId: string,
   url: string,
-): RegisteredPartnerWebhook {
+): RegisteredPartnerWebhook | null {
+  const active = db
+    .select({ value: count() })
+    .from(partnerWebhooks)
+    .where(
+      and(
+        eq(partnerWebhooks.partnerId, partnerId),
+        eq(partnerWebhooks.active, true),
+      ),
+    )
+    .get();
+
+  if ((active?.value ?? 0) >= MAX_PARTNER_WEBHOOKS) {
+    return null;
+  }
+
   const now = new Date();
   const webhookId = crypto.randomUUID();
   const secret = `whsec_${randomBytes(24).toString("hex")}`;
@@ -135,9 +154,15 @@ export function disablePartnerWebhook(
 }
 
 function isBlockedHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  // A trailing dot is the DNS root form of the same name: "intranet." and
+  // "intranet" resolve identically, so normalize before every check.
+  const host = hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.+$/, "");
 
   if (
+    host === "" ||
     host === "localhost" ||
     host.endsWith(".localhost") ||
     host.endsWith(".local")
