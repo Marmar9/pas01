@@ -29,6 +29,7 @@ import {
   releasePaymentPoints,
   spendSourceId,
 } from "./loyalty";
+import { enqueuePartnerEvent } from "./partner-events";
 import { generateReservationCode } from "./reservation-code";
 import {
   type CheckoutGateway,
@@ -42,6 +43,7 @@ export type CreateReservationInput = {
   seatId: string;
   customerName: string;
   email: string;
+  partnerId?: string;
   idempotencyKey: string;
 };
 
@@ -314,6 +316,7 @@ export function createReservation(
             seatId: normalized.seatId,
             customerName: normalized.customerName,
             email: normalized.email,
+            partnerId: input.partnerId ?? null,
             code: null,
             amount: event.price,
             status: "held",
@@ -382,6 +385,7 @@ function findReservation(tx: Db, reservationId: string) {
 export function getReservationState(
   db: Db,
   reservationId: string,
+  partnerId?: string,
 ): ReservationState | null {
   return db.transaction(
     (tx) => {
@@ -395,6 +399,10 @@ export function getReservationState(
         .get();
 
       if (!reservation) {
+        return null;
+      }
+
+      if (partnerId && reservation.partnerId !== partnerId) {
         return null;
       }
 
@@ -861,6 +869,7 @@ export async function startCheckout(
 export function purchaseReservation(
   db: Db,
   reservationId: string,
+  options: { partnerId?: string } = {},
 ): PurchaseReservationResult {
   return db.transaction(
     (tx) => {
@@ -875,6 +884,10 @@ export function purchaseReservation(
         .get();
 
       if (!reservation) {
+        return { ok: false, reason: "reservation_not_found" };
+      }
+
+      if (options.partnerId && reservation.partnerId !== options.partnerId) {
         return { ok: false, reason: "reservation_not_found" };
       }
 
@@ -935,7 +948,7 @@ export function purchaseReservation(
                 gt(reservations.expiresAt, now),
               ),
             )
-            .returning({ code: reservations.code })
+            .returning()
             .get();
 
           if (updated) {
@@ -944,6 +957,7 @@ export function purchaseReservation(
             }
 
             markWaitlistEntryDone(tx, reservationId, now);
+            enqueuePartnerEvent(tx, updated, "ticket.purchased", now);
 
             return { ok: true, code: updated.code };
           }

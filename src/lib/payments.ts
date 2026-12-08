@@ -17,6 +17,7 @@ import {
   releasePaymentPoints,
   spendSourceId,
 } from "./loyalty";
+import { enqueuePartnerEvent } from "./partner-events";
 import { enqueueRefund } from "./refunds";
 import { generateReservationCode } from "./reservation-code";
 import { STRIPE_CURRENCY } from "./stripe";
@@ -364,6 +365,8 @@ function applyPaidSession(
     .get();
 
   if (firstPaid) {
+    enqueuePartnerEvent(tx, { ...reservation, code }, "ticket.purchased", now);
+
     if (pointsEarned > 0) {
       enqueueCreditPoints(tx, reservationId, now);
     }
