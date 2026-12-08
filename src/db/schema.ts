@@ -33,6 +33,8 @@ export const reservations = sqliteTable(
     seatId: text("seat_id").notNull(),
     customerName: text("customer_name").notNull(),
     email: text("email").notNull(),
+    // Set when a partner created the reservation through its API key.
+    partnerId: text("partner_id"),
     code: text("code"),
     // Price captured at reservation time, in grosze.
     amount: integer("amount").notNull().default(0),
@@ -55,6 +57,7 @@ export const reservations = sqliteTable(
       .where(sql`${table.status} <> 'expired'`),
     uniqueIndex("reservations_code_unique").on(table.code),
     index("reservations_event_id_idx").on(table.eventId),
+    index("reservations_partner_id_idx").on(table.partnerId),
     index("reservations_status_expires_at_idx").on(
       table.status,
       table.expiresAt,
@@ -128,6 +131,79 @@ export const payments = sqliteTable(
     check(
       "payments_status_check",
       sql`${table.status} in ('pending', 'paid', 'failed', 'expired', 'refunded')`,
+    ),
+  ],
+);
+
+export const PARTNER_EVENT_TYPES = [
+  "ticket.purchased",
+  "reservation.expired",
+] as const;
+export type PartnerEventType = (typeof PARTNER_EVENT_TYPES)[number];
+
+export type PartnerEventData = {
+  reservationId: string;
+  eventId: string;
+  seatId: string;
+  status: "paid" | "expired";
+  amount: number;
+  expiresAt: string;
+  code?: string;
+};
+
+export type PartnerEventPayload = {
+  id: string;
+  type: PartnerEventType;
+  createdAt: string;
+  data: PartnerEventData;
+};
+
+// Endpoints a partner registered for its signed event deliveries.
+export const partnerWebhooks = sqliteTable(
+  "partner_webhooks",
+  {
+    id: text("id").primaryKey(),
+    partnerId: text("partner_id").notNull(),
+    url: text("url").notNull(),
+    secret: text("secret").notNull(),
+    active: integer("active", { mode: "boolean" }).notNull().default(true),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch() * 1000)`),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch() * 1000)`),
+  },
+  (table) => [
+    index("partner_webhooks_partner_id_idx").on(table.partnerId),
+    index("partner_webhooks_active_idx").on(table.partnerId, table.active),
+  ],
+);
+
+// Outbox record of an event for a partner. The payload is stored once so a
+// retried delivery sends exactly the same body (and event id).
+export const partnerEvents = sqliteTable(
+  "partner_events",
+  {
+    id: text("id").primaryKey(),
+    partnerId: text("partner_id").notNull(),
+    reservationId: text("reservation_id")
+      .notNull()
+      .references(() => reservations.id, { onDelete: "cascade" }),
+    type: text("type").$type<PartnerEventType>().notNull(),
+    payload: text("payload", { mode: "json" })
+      .$type<PartnerEventPayload>()
+      .notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch() * 1000)`),
+  },
+  (table) => [
+    index("partner_events_partner_id_idx").on(table.partnerId),
+    index("partner_events_reservation_id_idx").on(table.reservationId),
+    check(
+      "partner_events_type_check",
+      sql`${table.type} in ('ticket.purchased', 'reservation.expired')`,
     ),
   ],
 );
@@ -235,6 +311,7 @@ export const JOB_TASKS = [
   "expire-checkout-session",
   "credit-welcome-points",
   "send-waitlist-offer",
+  "partner-webhook",
 ] as const;
 export type JobTask = (typeof JOB_TASKS)[number];
 

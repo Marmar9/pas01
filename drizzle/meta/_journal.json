@@ -71,6 +71,13 @@
       "when": 1796207707625,
       "tag": "0009_waitlist",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1796765908357,
+      "tag": "0010_shallow_prodigy",
+      "breakpoints": true
     }
   ]
 }

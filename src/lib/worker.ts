@@ -7,6 +7,7 @@ import {
   createRestorePointsHandler,
   createWelcomePointsHandler,
 } from "./loyalty";
+import { createPartnerWebhookHandler } from "./partner-events";
 import { createRefundHandler } from "./refunds";
 import { getStripeCheckoutGateway, getStripeRefundGateway } from "./stripe";
 import { createTicketEmailHandler, getResendGateway } from "./ticket-email";
@@ -36,6 +37,7 @@ function jobHandlers(): JobHandlers {
       getDb(),
       getResendGateway,
     ),
+    "partner-webhook": createPartnerWebhookHandler(getDb()),
   };
 }
 
