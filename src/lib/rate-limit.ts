@@ -1,9 +1,13 @@
+import { createHash } from "node:crypto";
 import {
+  extractClientIp,
+  MemoryStore,
   type NextjsApiHandler,
   type NextjsRateLimitOptions,
   withRateLimit,
 } from "@universal-rate-limit/nextjs";
 import type { ApiErrorCode } from "./api";
+import { bearerToken } from "./partner";
 
 const WINDOW_MS = 60_000;
 
@@ -56,6 +60,49 @@ export const RATE_LIMIT_MESSAGE = {
   error: "Too many requests. Try again later.",
   code: "RATE_LIMITED",
 } satisfies { error: string; code: ApiErrorCode };
+
+export const PARTNER_RATE_LIMIT = {
+  limit: 60,
+  algorithm: { type: "sliding-window", windowMs: WINDOW_MS },
+} as const satisfies NextjsRateLimitOptions;
+
+export function partnerRateKey(request: Request): string {
+  const token = bearerToken(request);
+  const subject = token ? `token:${token}` : `ip:${extractClientIp(request)}`;
+
+  return createHash("sha256").update(subject).digest("hex");
+}
+
+const globalForPartnerRateLimit = globalThis as typeof globalThis & {
+  cinemaPartnerRateStore?: MemoryStore;
+};
+
+function partnerRateStore(): MemoryStore {
+  globalForPartnerRateLimit.cinemaPartnerRateStore ??= new MemoryStore();
+
+  return globalForPartnerRateLimit.cinemaPartnerRateStore;
+}
+
+/**
+ * One 60/min bucket per API key, shared by every partner REST route and the
+ * MCP endpoint. Requests without a token fall back to their client IP.
+ */
+export function partnerRateLimited<TContext>(
+  handler: NextjsApiHandler<TContext>,
+): (request: Request, context?: TContext) => Promise<Response> {
+  return withRateLimit(handler, {
+    ...PARTNER_RATE_LIMIT,
+    store: partnerRateStore(),
+    prefix: "partner",
+    keyGenerator: partnerRateKey,
+    message: {
+      error: {
+        code: "RATE_LIMITED",
+        message: "Too many requests. Try again later.",
+      },
+    },
+  });
+}
 
 export function rateLimited<TContext>(
   handler: NextjsApiHandler<TContext>,
