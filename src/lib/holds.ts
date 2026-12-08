@@ -15,6 +15,7 @@ import {
   releasePaymentPoints,
   sessionIdFromSpendSourceId,
 } from "./loyalty";
+import { enqueuePartnerEvent } from "./partner-events";
 import { buildSeatRows } from "./seats";
 import { STRIPE_CURRENCY } from "./stripe";
 
@@ -43,12 +44,26 @@ export function expireHoldWithoutPromotion(
     .where(
       and(eq(reservations.id, reservationId), eq(reservations.status, "held")),
     )
-    .returning({ id: reservations.id, eventId: reservations.eventId })
+    .returning({
+      id: reservations.id,
+      eventId: reservations.eventId,
+      partnerId: reservations.partnerId,
+      seatId: reservations.seatId,
+      amount: reservations.amount,
+      expiresAt: reservations.expiresAt,
+    })
     .get();
 
   if (!expired) {
     return null;
   }
+
+  enqueuePartnerEvent(
+    tx,
+    { ...expired, code: null },
+    "reservation.expired",
+    now,
+  );
 
   // An offer that was not paid in time is missed; the queue moves on.
   tx.update(waitlistEntries)
