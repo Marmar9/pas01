@@ -7,7 +7,7 @@ import {
   withRateLimit,
 } from "@universal-rate-limit/nextjs";
 import type { ApiErrorCode } from "./api";
-import { bearerToken } from "./partner";
+import { bearerToken, findPartnerByToken } from "./partner";
 
 const WINDOW_MS = 60_000;
 
@@ -68,7 +68,12 @@ export const PARTNER_RATE_LIMIT = {
 
 export function partnerRateKey(request: Request): string {
   const token = bearerToken(request);
-  const subject = token ? `token:${token}` : `ip:${extractClientIp(request)}`;
+  const partner = token ? findPartnerByToken(token) : null;
+  // Unknown tokens share the client-IP bucket: otherwise an attacker could
+  // rotate random keys to bypass the limit while guessing.
+  const subject = partner
+    ? `partner:${partner.id}`
+    : `ip:${extractClientIp(request)}`;
 
   return createHash("sha256").update(subject).digest("hex");
 }

@@ -735,8 +735,9 @@ INTERNAL_ERROR (500).
 
 Rate limiting: 60 requests per minute per key, shared by every partner REST
 route and the MCP endpoint (one sliding-window bucket per key). Requests
-without a key fall back to the client IP bucket. Exceeding it is
-429 RATE_LIMITED with Retry-After.
+without a valid key (missing or unknown) share the client-IP bucket, so
+rotating random keys cannot bypass the limit. Exceeding it is 429 RATE_LIMITED
+with Retry-After.
 
 GET  /api/partner/v1/events
   → { events: [...] }   same Event shape as GET /api/events.
