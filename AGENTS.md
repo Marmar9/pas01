@@ -50,6 +50,19 @@ offered to waiting customers instead of staying empty.
   5. Everything from etap I-III MUST keep working, including paying with
      points for a seat from the waiting list.
 
+Etap V goal (CEO request): a partner channel. Other services sell Technikino
+tickets through a keyed REST API and an MCP server, and learn about sold and
+expired reservations through signed webhooks.
+  1. Every partner gets an API key; a reservation created with it belongs to
+     that partner and is invisible to the others.
+  2. A partner can list screenings, check seats, hold a seat and confirm the
+     sale without Stripe.
+  3. A partner registers a webhook endpoint and receives ticket.purchased and
+     reservation.expired events with a signature it can verify.
+  4. An MCP client (e.g. an AI assistant) offers the same operations as tools.
+  5. Everything from etap I-IV MUST keep working; partner sales never touch
+     loyalty points or send the customer ticket email.
+
 Pricing: one price per seat per event (no per-seat tiers). Kino variant: the
 price is for one seat at one screening, e.g. 3200 (32 zł).
 
@@ -705,6 +718,109 @@ RESEND_WEBHOOK_SECRET. Locally forward it with a tunnel (e.g. the Resend CLI or
 ngrok). Test addresses: delivered+label@resend.dev is delivered, bounced@resend.dev
 bounces.
 
+# PARTNER API (etap V)
+
+All partner endpoints live under /api/partner/v1 and require
+`Authorization: Bearer <key>`. Keys come from the server-only environment:
+  PARTNER_API_KEYS=partner-a:<key-a>,partner-b:<key-b>
+The label before ":" is the partner id (also used in events and logs); the
+value is the bearer token. An unset or empty variable disables the partner API
+(every call is 401 UNAUTHORIZED). Never expose or log a key.
+
+Partner errors use a nested shape: { error: { code, message, details? } }.
+Codes: UNAUTHORIZED (401), VALIDATION_ERROR (400), EVENT_NOT_FOUND /
+RESERVATION_NOT_FOUND / WEBHOOK_NOT_FOUND (404), SEAT_TAKEN /
+IDEMPOTENCY_KEY_REUSED (409), RESERVATION_EXPIRED (410), RATE_LIMITED (429),
+INTERNAL_ERROR (500).
+
+Rate limiting: 60 requests per minute per key, shared by every partner REST
+route and the MCP endpoint (one sliding-window bucket per key). Requests
+without a key fall back to the client IP bucket. Exceeding it is
+429 RATE_LIMITED with Retry-After.
+
+GET  /api/partner/v1/events
+  → { events: [...] }   same Event shape as GET /api/events.
+
+GET  /api/partner/v1/events/:id
+  → { event, takenSeats, soldOut }   same shape as GET /api/events/:id.
+  404 EVENT_NOT_FOUND.
+
+POST /api/partner/v1/reservations
+  headers: Idempotency-Key: <8-128 printable chars>   # optional
+  body: { eventId, seatId, customerName, email }
+  → 201 { reservationId, amount, expiresAt }
+  Creates an ordinary held reservation with partnerId set. amount is the
+  event.price copied at hold time. The optional Idempotency-Key is namespaced
+  per partner (partner:<partnerId>:<key>), so two partners may use the same
+  client key; the same key and payload replays the response with
+  Idempotency-Replayed: true, a different payload is 409
+  IDEMPOTENCY_KEY_REUSED. Without a key every call is a new reservation.
+  Refusals: 400 VALIDATION_ERROR, 404 EVENT_NOT_FOUND, 409 SEAT_TAKEN.
+
+GET  /api/partner/v1/reservations/:id
+  → 200 { status, amount, expiresAt, code?, pointsUsed, pointsEarned? }
+  Same shape and lazy-expiry behaviour as GET /api/reservations/:id, scoped to
+  the partner: another partner's reservation is 404 RESERVATION_NOT_FOUND.
+
+POST /api/partner/v1/reservations/:id/confirm
+  → 200 { code }
+  Sells the held seat without Stripe (the legacy purchase path with partner
+  scoping): pointsUsed = 0, pointsEarned = 0, the ticket code is issued once
+  and ticket.purchased is enqueued in the same transaction. Repeating it
+  returns the same code without a second event. No customer ticket email is
+  sent for a partner sale.
+  Refusals: 404 RESERVATION_NOT_FOUND (including another partner's id),
+  410 RESERVATION_EXPIRED.
+
+POST /api/partner/v1/webhooks
+  body: { url }
+  → 201 { webhookId, secret }
+  Registers a public http(s) endpoint for the partner. url must be absolute,
+  have no credentials, be at most 2048 characters and not point at localhost,
+  a private/link-local/single-label host or any IPv6 literal (DNS rebinding
+  after registration is a documented residual risk). secret is shown once and
+  is the HMAC key for deliveries. 400 VALIDATION_ERROR for a refused URL.
+
+DELETE /api/partner/v1/webhooks/:id
+  → 200 { status: "disabled" }
+  Disables the partner's endpoint; repeating it is a no-op 200. 404
+  WEBHOOK_NOT_FOUND for another partner's id.
+
+Partner events (outbox):
+  - ticket.purchased: a partner reservation became paid (Stripe webhook or
+    confirm). data.status = "paid" and data.code is present.
+  - reservation.expired: a held partner reservation expired (lazy expiry,
+    worker sweep or hold expiry).
+  payload: { id, type, createdAt, data: { reservationId, eventId, seatId,
+  status, amount, expiresAt, code? } }.
+  - The event row is written to partner_events and one "partner-webhook" job
+    per active endpoint in the SAME transaction as the paid/expired
+    transition. Job id: partner-webhook:<eventId>:<webhookId>.
+  - Delivery: POST url with content-type application/json, user-agent
+    technikino-partner-webhooks/1.0, X-Timestamp (unix seconds) and
+    X-Signature = hex(HMAC-SHA256(secret, "<X-Timestamp>.<rawBody>")).
+    Receivers must compare in constant time and deduplicate by event id.
+  - 2xx acks; 408/425/429/5xx/network/timeout retry with the normal backoff;
+    any other 4xx is a permanent refusal and dead-letters at once. A disabled
+    endpoint is acked without a request. Delivery never blocks the paid
+    transition.
+
+MCP:
+  /api/mcp is a Streamable HTTP MCP endpoint (mcp-handler v2, stateless)
+  protected by the same bearer keys and the same 60/min key bucket. Tools:
+    search_events({ query?, limit? })      → { events }
+    get_seats({ eventId })                 → { event, takenSeats, soldOut,
+                                               freeSeats }
+    reserve_seat({ eventId, seatId, customerName, email, idempotencyKey? })
+                                           → { reservationId, expiresAt,
+                                               paymentUrl }
+    get_reservation({ reservationId })     → the partner-scoped state
+  reserve_seat creates the hold and starts a card-only Stripe checkout
+  (points = 0); when Stripe is not configured it still returns the hold with
+  paymentUrl = null and the partner can confirm the sale. The partner identity
+  is taken only from the verified token (authInfo.extra.partnerId), never from
+  tool arguments.
+
 # WEB INTERFACE
 
 /                          event list; show price per seat
@@ -751,6 +867,10 @@ bounces.
                            normal payment form for the offered reservation
                            ("Użyj punktów", "Zapłać …", Stripe). done links to
                            the ticket; missed/left show the final state.
+/docs                      partner documentation (linked from the footer):
+                           bearer auth, endpoints, error shape, webhook events
+                           and signature example, MCP connector JSON. Static
+                           page, no partner key required to read it.
 
 Ticket pages must render a code only after a paid status is confirmed.
 
@@ -812,6 +932,30 @@ Internal contract (team lead): B tells C through the outbox job
 failed by calling releaseWaitlistOffer (entry missed, reservation expired, next
 entry promoted) from the job handler (permanent refusal) and the webhook.
 
+# ETAP V WORK CARDS
+
+Cards are independent; each starts against stubs.
+  A. Partner keys and catalogue: bearer auth for /api/partner/v1, the event
+     list/detail and the 401/429 error shape. Testable with curl against the
+     local server.
+  B. Partner sales: POST /api/partner/v1/reservations (optional
+     Idempotency-Key), GET /reservations/:id scoped to the partner, and
+     POST /reservations/:id/confirm returning { code }. Testable without
+     Stripe.
+  C. Partner webhooks: POST/DELETE /api/partner/v1/webhooks, the
+     partner_events outbox, the "partner-webhook" delivery job, X-Timestamp /
+     X-Signature and retries/dead letters. Testable with webhook.site.
+  D. MCP: /api/mcp with search_events, get_seats, reserve_seat and
+     get_reservation, same keys and limit as REST. Testable with an MCP
+     client (the /docs connector JSON).
+  E. Documentation: the /docs page and the footer link, .env.example and
+     README.
+Internal contract (team lead): partner reservations are ordinary reservations
+with partnerId set; partner events are enqueued by enqueuePartnerEvent in the
+same transaction as the paid/expired transition and delivered by the
+"partner-webhook" job per active endpoint. The partner id used by MCP tools
+comes only from the verified bearer token.
+
 ## Techstack
 
 runtime: bun
@@ -821,16 +965,20 @@ libraries: nanoid (reservation codes), object-hash (idempotency fingerprints),
 @universal-rate-limit/nextjs (sliding-window IP rate limiting),
 stripe (official Stripe Node SDK, server-side only),
 @voucherify/sdk (official Voucherify JS SDK, server-side only),
-resend (official Resend Node SDK, server-side only)
+resend (official Resend Node SDK, server-side only),
+mcp-handler (MCP Streamable HTTP adapter for Next.js route handlers),
+@modelcontextprotocol/server (MCP SDK v2, server-side only)
 external services: Stripe (test mode), Voucherify (Sandbox project; at most
 100 API calls per hour), Resend (test mode; without a verified domain it sends
-only to the account owner and Resend test addresses)
+only to the account owner and Resend test addresses), partner webhook endpoints
+(arbitrary partner-owned http(s) URLs)
 dev tools: Stripe CLI (local webhook forwarding; not an app dependency)
 background jobs: `jobs` table in the app's SQLite database; the worker polls
 it every 5 s from src/instrumentation.ts inside the Next.js server process
 (not during `next build`), so no separate process or queue service is needed.
 Tasks: refund-payment, credit-points, restore-points, send-ticket-email,
-expire-checkout-session, credit-welcome-points, send-waitlist-offer.
+expire-checkout-session, credit-welcome-points, send-waitlist-offer,
+partner-webhook.
 Vercel Cron is not used (the free plan runs at most once a day); the in-process
 worker does all periodic work.
 
@@ -986,6 +1134,16 @@ list.
 - Waiting-list fairness/races: a freed seat is promoted in the same transaction that frees it, so a direct reservation cannot steal it; one active entry per event and email; at most one offered seat per entry; double-offer is prevented by conditional updates (status waiting -> offered).
 - Daily-only Vercel Cron: the free plan cannot run a frequent promotion job; the promotion is event-driven (lazy expiry) plus the worker sweep, never cron-only. Offers sent while the worker is not running only advance when something reads or reserves.
 - Offer email dead letter: if the offer email exhausts transient retries the offer lapses with its hold (2-15 min) and the next person gets the seat; the dead-letter row is the review record.
+
+- Partner API keys (etap V): PARTNER_API_KEYS is server-only. Never log, echo or return a key after it was issued, never put it in a client bundle, and rotate it by editing the environment. A missing key is 401, not 500.
+- Partner isolation: every reservation read/confirm is scoped by partnerId; another partner's id answers 404, never data. The MCP partner identity comes only from the verified token (authInfo.extra.partnerId), never from tool arguments.
+- Partner webhook SSRF: registration rejects localhost, private/link-local/single-label hosts, credentials in the URL and all IPv6 literals. DNS rebinding after registration is a residual risk; delivery runs with a 10 s timeout and follows the endpoint only after it was accepted. A partner endpoint must never be able to read our internal network.
+- Partner webhook forgery/replay: deliveries carry X-Timestamp and X-Signature (HMAC-SHA256 of "<X-Timestamp>.<rawBody>"); the partner verifies it. Delivery is at-least-once, so receivers deduplicate by event id; the stored payload makes every retry send the same body.
+- Partner event loss/duplication: partner_events and the partner-webhook job are written in the same transaction as the paid/expired transition (outbox), so a crash cannot lose the event and a retry cannot issue a second ticket. Transient delivery errors retry with backoff; permanent 4xx dead-letter for human review and never block payments.
+- Partner key rate-limit exhaustion: all partner REST routes and MCP share one 60/min bucket per key; a noisy key cannot exhaust another key's bucket. Requests without a key are limited by client IP.
+- Partner MCP abuse: the MCP endpoint exposes only partner-scoped operations, validates every argument with zod and never accepts a price, amount or partner id from the client.
+- Partner sales and loyalty: a partner sale never debits or credits Voucherify points and never sends the customer ticket email; pointsUsed = pointsEarned = 0 and only partner webhooks notify the partner. A Stripe-paid partner reservation still earns points through the normal webhook path.
+- Partner catalogue privacy: partner event/seat reads expose only public catalogue data (no customer emails, no reservation ids of other partners).
 
 # !! WARNING
 
