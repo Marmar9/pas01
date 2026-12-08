@@ -44,6 +44,14 @@ export function SiteFooter() {
                   Dlaczego my
                 </Link>
               </li>
+              <li>
+                <Link
+                  href="/docs"
+                  className="transition-colors hover:text-white focus-ring rounded-md"
+                >
+                  Dla partnerów
+                </Link>
+              </li>
             </ul>
           </div>
 

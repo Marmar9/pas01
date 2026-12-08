@@ -34,6 +34,7 @@ and never commit real values.
 | `STRIPE_SECRET_KEY`     | yes      | Stripe test secret key (`sk_test_…`)                     |
 | `STRIPE_WEBHOOK_SECRET` | yes      | Webhook signing secret (`whsec_…`)                       |
 | `APP_URL`               | no       | Origin for Stripe return URLs (default `http://localhost:3000`) |
+| `PARTNER_API_KEYS`      | no       | Partner keys as `label:key,label:key` (enables the partner API and MCP) |
 
 The app refuses a `STRIPE_SECRET_KEY` that does not start with `sk_test_`, so
 live mode cannot be enabled by accident. Without Stripe configuration, checkout
@@ -189,3 +190,32 @@ table and the new columns.
 
 Reservation codes are generated with `nanoid` at payment confirmation time, and
 idempotency request fingerprints use `object-hash` (SHA-256).
+
+## Partner API and MCP
+
+Partners sell tickets with a keyed REST API under `/api/partner/v1` and an MCP
+server at `/api/mcp`. Both authenticate with
+`Authorization: Bearer <key>` and share one limit of 60 requests per minute per
+key. Keys come from `PARTNER_API_KEYS=label:key,label:key`; the label is the
+partner id and scopes reservations to that partner (another partner's id is a
+`404`).
+
+| Method | Route | Description |
+| ------ | ----- | ----------- |
+| `GET` | `/api/partner/v1/events` | `{ events }` |
+| `GET` | `/api/partner/v1/events/:id` | `{ event, takenSeats, soldOut }` |
+| `POST` | `/api/partner/v1/reservations` | hold a seat, optional `Idempotency-Key` |
+| `GET` | `/api/partner/v1/reservations/:id` | reservation status |
+| `POST` | `/api/partner/v1/reservations/:id/confirm` | sell without Stripe → `{ code }` |
+| `POST` | `/api/partner/v1/webhooks` | register an endpoint → `{ webhookId, secret }` |
+| `DELETE` | `/api/partner/v1/webhooks/:id` | disable the endpoint |
+
+Partner errors use `{ error: { code, message } }`. Partner sales never spend or
+earn loyalty points and never send the customer ticket email; the partner is
+notified through its own webhooks instead.
+
+Webhooks deliver `ticket.purchased` and `reservation.expired` with
+`X-Timestamp` and `X-Signature = hex(HMAC-SHA256(secret, "<X-Timestamp>.<body>"))`.
+Delivery is an outbox job: 5xx/408/425/429 are retried with backoff, other 4xx
+are dead-lettered. The `/docs` page documents the whole API, the signature and
+the MCP connector configuration.
