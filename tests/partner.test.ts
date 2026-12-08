@@ -13,6 +13,13 @@ import {
   partnerErrorResponse,
 } from "@/lib/partner";
 import {
+  createPartnerReservation,
+  disablePartnerWebhook,
+  partnerRoute,
+  registerPartnerWebhook,
+  validatePartnerWebhookUrl,
+} from "@/lib/partner-api";
+import {
   createReservation,
   getReservationState,
   purchaseReservation,
@@ -96,6 +103,226 @@ describe("partnerErrorResponse", () => {
         message: "Reservation not found.",
       },
     });
+  });
+});
+
+describe("partner webhook URL validation", () => {
+  test("accepts public http and https endpoints", () => {
+    expect(validatePartnerWebhookUrl("https://webhook.site/abc-123")).toBe(
+      "https://webhook.site/abc-123",
+    );
+    expect(validatePartnerWebhookUrl("http://example.com/hooks/cinema")).toBe(
+      "http://example.com/hooks/cinema",
+    );
+  });
+
+  test("rejects loopback, private and link-local addresses", () => {
+    for (const url of [
+      "http://localhost:3000/hook",
+      "http://app.localhost/hook",
+      "http://127.0.0.1/hook",
+      "http://10.0.0.5/hook",
+      "http://172.16.4.2/hook",
+      "http://192.168.1.10/hook",
+      "http://169.254.169.254/latest/meta-data",
+      "http://[::1]/hook",
+      "http://intranet/hook",
+    ]) {
+      expect(validatePartnerWebhookUrl(url)).toBeNull();
+    }
+  });
+
+  test("rejects non-http schemes and credentials", () => {
+    expect(validatePartnerWebhookUrl("ftp://example.com/hook")).toBeNull();
+    expect(validatePartnerWebhookUrl("javascript:alert(1)")).toBeNull();
+    expect(
+      validatePartnerWebhookUrl("https://user:pass@example.com/hook"),
+    ).toBeNull();
+    expect(validatePartnerWebhookUrl("not a url")).toBeNull();
+  });
+});
+
+describe("partner webhook registration", () => {
+  test("returns a secret once and stores an active endpoint", () => {
+    const db = partnerSetup();
+
+    const registered = registerPartnerWebhook(
+      db,
+      "partner-a",
+      "https://webhook.site/abc-123",
+    );
+
+    expect(registered.webhookId).toBeTruthy();
+    expect(registered.secret.startsWith("whsec_")).toBe(true);
+
+    const row = db
+      .select()
+      .from(partnerWebhooks)
+      .where(eq(partnerWebhooks.id, registered.webhookId))
+      .get();
+
+    expect(row).toMatchObject({
+      partnerId: "partner-a",
+      url: "https://webhook.site/abc-123",
+      secret: registered.secret,
+      active: true,
+    });
+  });
+
+  test("disables only an endpoint owned by the partner", () => {
+    const db = partnerSetup();
+    const registered = registerPartnerWebhook(
+      db,
+      "partner-a",
+      "https://webhook.site/abc-123",
+    );
+
+    expect(disablePartnerWebhook(db, "partner-b", registered.webhookId)).toBe(
+      false,
+    );
+    expect(disablePartnerWebhook(db, "partner-a", registered.webhookId)).toBe(
+      true,
+    );
+
+    const row = db
+      .select()
+      .from(partnerWebhooks)
+      .where(eq(partnerWebhooks.id, registered.webhookId))
+      .get();
+
+    expect(row?.active).toBe(false);
+  });
+});
+
+describe("partner reservation idempotency", () => {
+  test("namespaces the client key per partner", () => {
+    const db = partnerSetup();
+    const input = {
+      eventId: duneEvent.id,
+      seatId: "B2",
+      customerName: "Ada Lovelace",
+      email: "ada@example.com",
+    };
+
+    const first = createPartnerReservation(
+      db,
+      "partner-a",
+      input,
+      "shared-key",
+    );
+    const other = createPartnerReservation(
+      db,
+      "partner-b",
+      { ...input, seatId: "B4" },
+      "shared-key",
+    );
+
+    expect(first.ok).toBe(true);
+    expect(other.ok).toBe(true);
+
+    if (!first.ok || !other.ok) {
+      return;
+    }
+
+    expect(first.reservationId).not.toBe(other.reservationId);
+  });
+
+  test("replays the same reservation for the same key and payload", () => {
+    const db = partnerSetup();
+    const input = {
+      eventId: duneEvent.id,
+      seatId: "B3",
+      customerName: "Ada Lovelace",
+      email: "ada@example.com",
+    };
+
+    const first = createPartnerReservation(
+      db,
+      "partner-a",
+      input,
+      "repeat-key",
+    );
+    const second = createPartnerReservation(
+      db,
+      "partner-a",
+      input,
+      "repeat-key",
+    );
+
+    expect(first.ok).toBe(true);
+    expect(second.ok).toBe(true);
+
+    if (!first.ok || !second.ok) {
+      return;
+    }
+
+    expect(second.reservationId).toBe(first.reservationId);
+    expect(second.replayed).toBe(true);
+  });
+});
+
+describe("partnerRoute", () => {
+  const keys = "partner-a:key-aaa";
+
+  test("answers 401 without a bearer key", async () => {
+    const handler = partnerRoute(() => Response.json({ ok: true }));
+
+    const response = await handler(
+      new Request("http://localhost/api/partner/v1/events"),
+      undefined,
+    );
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({
+      error: {
+        code: "UNAUTHORIZED",
+        message: "Missing or invalid partner API key.",
+      },
+    });
+  });
+
+  test("answers 401 for an unknown key", async () => {
+    const previous = process.env.PARTNER_API_KEYS;
+    process.env.PARTNER_API_KEYS = keys;
+    const handler = partnerRoute(() => Response.json({ ok: true }));
+
+    try {
+      const response = await handler(
+        new Request("http://localhost/api/partner/v1/events", {
+          headers: { authorization: "Bearer key-nope" },
+        }),
+        undefined,
+      );
+
+      expect(response.status).toBe(401);
+    } finally {
+      process.env.PARTNER_API_KEYS = previous;
+    }
+  });
+
+  test("passes the resolved partner to the handler", async () => {
+    const previous = process.env.PARTNER_API_KEYS;
+    process.env.PARTNER_API_KEYS = keys;
+    let seen: string | null = null;
+    const handler = partnerRoute((_request, _context, partner) => {
+      seen = partner.id;
+
+      return Response.json({ ok: true });
+    });
+
+    try {
+      const response = await handler(
+        new Request("http://localhost/api/partner/v1/events", {
+          headers: { authorization: "Bearer key-aaa" },
+        }),
+        undefined,
+      );
+
+      expect(response.status).toBe(200);
+      expect(seen).toBe("partner-a");
+    } finally {
+      process.env.PARTNER_API_KEYS = previous;
+    }
   });
 });
 
