@@ -199,6 +199,19 @@ function isBlockedHost(hostname: string): boolean {
       return true;
     }
 
+    // IETF protocol assignments (192.0.0.0/24) and benchmarking (198.18.0.0/15).
+    if (
+      (first === 192 && second === 0 && host.split(".")[2] === "0") ||
+      (first === 198 && (second === 18 || second === 19))
+    ) {
+      return true;
+    }
+
+    // Multicast, reserved and broadcast (224.0.0.0 and above).
+    if (first >= 224) {
+      return true;
+    }
+
     return false;
   }
 

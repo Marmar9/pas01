@@ -161,6 +161,7 @@ POST /api/reservations/:id/checkout
   against the reservation and the Voucherify balance:
     points > floor(amount / 2) → 409 POINTS_LIMIT_EXCEEDED
     points > live Voucherify balance → 409 INSUFFICIENT_POINTS
+    points > 0 on a partner reservation → 409 POINTS_NOT_ALLOWED
     malformed points → 400 VALIDATION_ERROR
   Checkout locks the split for the open attempt: while a pending Checkout
   Session exists, repeated calls return its URL. If the body explicitly
@@ -171,6 +172,7 @@ POST /api/reservations/:id/checkout
     404 RESERVATION_NOT_FOUND
     409 RESERVATION_ALREADY_PAID
     409 POINTS_LIMIT_EXCEEDED
+    409 POINTS_NOT_ALLOWED
     409 INSUFFICIENT_POINTS
     409 CHECKOUT_IN_PROGRESS
     410 RESERVATION_EXPIRED
@@ -1150,7 +1152,7 @@ list.
 - Partner event loss/duplication: partner_events and the partner-webhook job are written in the same transaction as the paid/expired transition (outbox), so a crash cannot lose the event and a retry cannot issue a second ticket. Transient delivery errors retry with backoff; permanent 4xx dead-letter for human review and never block payments.
 - Partner key rate-limit exhaustion: all partner REST routes and MCP share one 60/min bucket per key; a noisy key cannot exhaust another key's bucket. Requests without a key are limited by client IP.
 - Partner MCP abuse: the MCP endpoint exposes only partner-scoped operations, validates every argument with zod and never accepts a price, amount or partner id from the client.
-- Partner sales and loyalty: a partner sale never debits or credits Voucherify points and never sends the customer ticket email; pointsUsed = pointsEarned = 0 and only partner webhooks notify the partner. A Stripe-paid partner reservation still earns points through the normal webhook path.
+- Partner sales and loyalty: a partner sale never debits or credits Voucherify points and never sends the customer ticket email; pointsUsed = pointsEarned = 0 and only partner webhooks notify the partner. A Stripe-paid partner reservation still earns points through the normal webhook path, but sends no ticket email (the partner gets ticket.purchased) and cannot be paid with points (409 POINTS_NOT_ALLOWED).
 - Partner catalogue privacy: partner event/seat reads expose only public catalogue data (no customer emails, no reservation ids of other partners).
 
 # !! WARNING

@@ -371,7 +371,10 @@ function applyPaidSession(
       enqueueCreditPoints(tx, reservationId, now);
     }
 
-    enqueueTicketEmail(tx, reservationId, now);
+    // A partner is notified by its webhook; its customer gets no ticket email.
+    if (!reservation.partnerId) {
+      enqueueTicketEmail(tx, reservationId, now);
+    }
   }
 
   return { ok: true };

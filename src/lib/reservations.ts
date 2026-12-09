@@ -87,6 +87,7 @@ export type StartCheckoutResult =
         | "reservation_already_paid"
         | "payment_unavailable"
         | "points_limit_exceeded"
+        | "points_not_allowed"
         | "insufficient_points"
         | "checkout_in_progress"
         | "loyalty_unavailable";
@@ -500,6 +501,11 @@ function prepareCheckout(
       }
 
       const points = requestedPoints ?? 0;
+
+      // Partner sales never touch loyalty points.
+      if (points > 0 && reservation.partnerId) {
+        return { ok: false, reason: "points_not_allowed" };
+      }
 
       if (points > maxPointsForAmount(reservation.amount)) {
         return { ok: false, reason: "points_limit_exceeded" };

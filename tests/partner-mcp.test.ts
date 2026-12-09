@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
-import { reservations } from "@/db/schema";
+import { jobs, reservations } from "@/db/schema";
 import {
   createPartnerMcpHandler,
   getPartnerReservation,
@@ -8,6 +8,8 @@ import {
   reservePartnerSeat,
   searchPartnerEvents,
 } from "@/lib/partner-mcp";
+import { processStripeEvent } from "@/lib/payments";
+import { startCheckout } from "@/lib/reservations";
 import type { CheckoutGateway } from "@/lib/stripe";
 import { createTestDb, duneEvent, seedTestEvents } from "./helpers";
 
@@ -28,6 +30,75 @@ function fakeGateway(url = "https://checkout.stripe.test/session-1") {
 
   return { gateway, sessions };
 }
+
+describe("partner reservations and loyalty", () => {
+  const customer = {
+    eventId: duneEvent.id,
+    seatId: "C3",
+    customerName: "Ada Lovelace",
+    email: "ada@example.com",
+  };
+
+  test("refuses a points checkout for a partner reservation", async () => {
+    const db = createTestDb();
+    seedTestEvents(db);
+    const hold = await reservePartnerSeat(db, "partner-a", customer, {
+      gateway: null,
+    });
+
+    if (!hold.ok) {
+      throw new Error("reservation was not created");
+    }
+
+    const { gateway, sessions } = fakeGateway();
+
+    expect(
+      await startCheckout(db, hold.reservationId, gateway, { points: 100 }),
+    ).toEqual({ ok: false, reason: "points_not_allowed" });
+    expect(sessions).toHaveLength(0);
+  });
+
+  test("earns points but sends no ticket email after a Stripe payment", async () => {
+    const db = createTestDb();
+    seedTestEvents(db);
+    const { gateway } = fakeGateway();
+    const hold = await reservePartnerSeat(db, "partner-a", customer, {
+      gateway,
+    });
+
+    if (!hold.ok) {
+      throw new Error("reservation was not created");
+    }
+
+    expect(
+      processStripeEvent(db, {
+        id: "evt_partner_paid",
+        type: "checkout.session.completed",
+        data: {
+          object: {
+            id: "cs_test_1",
+            object: "checkout.session",
+            payment_status: "paid",
+            currency: "pln",
+            amount_total: duneEvent.price,
+            client_reference_id: hold.reservationId,
+            metadata: { reservationId: hold.reservationId, pointsUsed: "0" },
+            payment_intent: "pi_partner_1",
+          },
+        },
+      }),
+    ).toEqual({ ok: true });
+
+    const tasks = db
+      .select({ task: jobs.task })
+      .from(jobs)
+      .all()
+      .map((job) => job.task);
+
+    expect(tasks).toContain("credit-points");
+    expect(tasks).not.toContain("send-ticket-email");
+  });
+});
 
 describe("searchPartnerEvents", () => {
   test("lists events and filters by title, venue or description", () => {

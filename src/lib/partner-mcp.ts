@@ -10,6 +10,7 @@ import {
   type ReservationState,
   startCheckout,
 } from "./reservations";
+import { buildSeatRows } from "./seats";
 import { type CheckoutGateway, getStripeCheckoutGateway } from "./stripe";
 import { emailSchema, type ReservationInput } from "./validation";
 
@@ -49,19 +50,9 @@ export function getPartnerSeats(
   }
 
   const taken = new Set(result.takenSeats);
-  const freeSeats: string[] = [];
-
-  for (let row = 0; row < result.event.rows; row += 1) {
-    const letter = String.fromCharCode("A".charCodeAt(0) + row);
-
-    for (let number = 1; number <= result.event.seatsPerRow; number += 1) {
-      const seatId = `${letter}${number}`;
-
-      if (!taken.has(seatId)) {
-        freeSeats.push(seatId);
-      }
-    }
-  }
+  const freeSeats = buildSeatRows(result.event.rows, result.event.seatsPerRow)
+    .flat()
+    .filter((seatId) => !taken.has(seatId));
 
   return { ...result, freeSeats };
 }
