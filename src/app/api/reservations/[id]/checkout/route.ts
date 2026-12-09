@@ -75,6 +75,12 @@ async function handler(
             "POINTS_LIMIT_EXCEEDED",
             "Points can cover at most half of the ticket price.",
           );
+        case "points_not_allowed":
+          return errorResponse(
+            409,
+            "POINTS_NOT_ALLOWED",
+            "Partner reservations cannot be paid with points.",
+          );
         case "insufficient_points":
           return errorResponse(
             409,
